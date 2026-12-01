@@ -11,9 +11,7 @@ import numpy as np
 from carfac.np import carfac
 
 # Note some of these tests create plots for easier comparison to the results
-# in Dick Lyon's Human and Machine Hearing. All stimuli are presented at the
-# native CARFAC v1/v2 input scaling of 107 dB SPL for RMS = 1. The plots are
-# stored in /tmp, and
+# in Dick Lyon's Human and Machine Hearing.  The plots are stored in /tmp, and
 # the easiest way to see them is to run the test on your machine; or in a
 # Colab such as google3/third_party/carfac/python/np/CARFAC_Testing.ipynb
 
@@ -946,7 +944,6 @@ class CarfacTest(parameterized.TestCase):
 
     fs = 22050.0
     t = np.arange(0, 1, 1 / fs)  # A second of noise.
-    # Levels assume the v1/v2 input scale of 107 dB SPL at RMS 1, as in MATLAB.
     # TODO(JasonMH17): Use the default input_scale_dbspl once MATLAB has it.
     amplitude = 1e-3  # -70 dBFS, around 30 or 40 dB SPL
     noise = amplitude * np.random.randn(len(t))

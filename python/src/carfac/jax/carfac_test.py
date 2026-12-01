@@ -17,9 +17,6 @@ from jax.tree_util import tree_unflatten
 from carfac.jax import carfac as carfac_jax
 from carfac.np import carfac as carfac_np
 
-# All stimuli are presented at the native CARFAC v1/v2 input scaling of
-# 107 dB SPL for RMS = 1.
-
 
 class CarfacJaxTest(parameterized.TestCase):
 

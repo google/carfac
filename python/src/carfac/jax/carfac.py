@@ -612,10 +612,7 @@ class CarfacDesignParameters:
   ears: List[EarDesignParameters] = dataclasses.field(
       default_factory=lambda: [EarDesignParameters()]
   )
-  # Scale in dB SPL for input waves (default: 94). The default value expects
-  # input in pascals i.e. 94 dB SPL (for RMS=1), while CARFAC v1 and v2 use an
-  # input scale of 107 dB SPL (for RMS=1). Last, so positional calls keep their
-  # meaning.
+  # dB SPL at RMS 1: 94 for input in pascals, 107 for CARFAC's native scale.
   input_scale_dbspl: float = 94.0
 
   @classmethod
@@ -2151,8 +2148,7 @@ def run_segment(
   if len(input_waves.shape) < 2:
     input_waves = jnp.reshape(input_waves, (-1, 1))
 
-  # Scale input_waves from input_scale_dbspl to CARFAC's native 107 dB SPL, both
-  # for RMS=1.
+  # Rescale from input_scale_dbspl to CARFAC's native 107 dB SPL at RMS 1.
   input_waves = input_waves * 10 ** (
       (hypers.ears[0].input_scale_dbspl - 107.0) / 20.0
   )
