@@ -1,5 +1,6 @@
 import collections
 import copy
+import dataclasses
 import numbers
 
 from absl import logging
@@ -322,22 +323,17 @@ class CarfacJaxTest(parameterized.TestCase):
                 'n_fibers',
                 'v_widths',
                 'v_halfs',
-                'spont_sub',
-                'spont_p',
-                'res_lpf_inits',
             ],
         )
-        # NumPy's carfac_init solves these per channel; JAX keeps them per
-        # class, so compare by broadcasting.
-        for key in ('spont_p', 'res_lpf_inits'):
+        # The rest values are properties, so compare them explicitly.
+        for key in ('spont_p', 'res_lpf_inits', 'spont_sub'):
+          jax_value = getattr(weights_jax.ears[ear_idx].syn, key)
+          np_value = getattr(ear_params_np.syn_coeffs, key)
+          self.assertEqual(jax_value.shape, np_value.shape, msg=key)
           self.assertLess(
-              jnp.max(
-                  jnp.abs(
-                      getattr(weights_jax.ears[ear_idx].syn, key)
-                      - getattr(ear_params_np.syn_coeffs, key)
-                  )
-              ),
+              jnp.max(jnp.abs(jax_value - np_value)),
               self.default_delta,
+              msg=key,
           )
         self.assertLess(
             jnp.max(
@@ -362,15 +358,6 @@ class CarfacJaxTest(parameterized.TestCase):
                 jnp.abs(
                     weights_jax.ears[ear_idx].syn.v_halfs
                     - ear_params_np.syn_coeffs.v_halfs
-                ),
-            ),
-            self.default_delta,
-        )
-        self.assertLess(
-            jnp.max(
-                jnp.abs(
-                    weights_jax.ears[ear_idx].syn.spont_sub
-                    - ear_params_np.syn_coeffs.spont_sub
                 ),
             ),
             self.default_delta,
@@ -771,6 +758,131 @@ class CarfacStrictPromotionTest(parameterized.TestCase):
           jnp.zeros_like(ear_state.car.dg_memory),
           atol=1e-6,
       )
+
+  def _design_syn_carfac(self):
+    params = carfac_jax.CarfacDesignParameters()
+    params.ears[0].ihc.ihc_style = 'two_cap_with_syn'
+    return carfac_jax.design_carfac(params)
+
+  def _replace_syn(self, weights, **fields):
+    """Returns weights with ear 0's synapse fields replaced."""
+    ear = dataclasses.replace(
+        weights.ears[0], syn=dataclasses.replace(weights.ears[0].syn, **fields)
+    )
+    return dataclasses.replace(weights, ears=[ear] + weights.ears[1:])
+
+  def _changed_syn(self, weights):
+    """Fewer fibers and raised v_halfs, moving the synapse off its rest."""
+    syn = weights.ears[0].syn
+    return self._replace_syn(
+        weights,
+        n_fibers=syn.n_fibers * jnp.array([0.5, 0.8, 1.0]),
+        v_halfs=syn.v_halfs + jnp.linspace(0.0, 0.05, syn.v_halfs.shape[1]),
+    )
+
+  @jax.numpy_dtype_promotion('strict')
+  def test_syn_rest_matches_design(self):
+    """The designed synapse rests at the designed spont rates."""
+    params = carfac_jax.CarfacDesignParameters()
+    params.ears[0].ihc.ihc_style = 'two_cap_with_syn'
+    _, weights = carfac_jax.design_carfac(params)
+    syn_params = params.ears[0].syn
+    spont_p = weights.ears[0].syn.spont_p
+    chex.assert_trees_all_close(
+        spont_p,
+        jnp.broadcast_to(syn_params.spont_rates / params.fs, spont_p.shape),
+        rtol=1e-5,
+    )
+
+  @jax.numpy_dtype_promotion('strict')
+  def test_syn_rest_is_fixed_point(self):
+    """A changed synapse starts at its rest and stays there with 0 output."""
+    hypers, weights = self._design_syn_carfac()
+    weights = self._changed_syn(weights)
+    state = carfac_jax.init_carfac(hypers, weights)
+    syn = weights.ears[0].syn
+    chex.assert_trees_all_close(state.ears[0].syn.lpf_state, syn.spont_p)
+    chex.assert_trees_all_close(state.ears[0].syn.reservoirs, syn.res_lpf_inits)
+
+    v_recep = jnp.zeros(hypers.ears[0].n_ch)
+    syn_state = copy.deepcopy(state.ears[0].syn)
+    for _ in range(100):
+      syn_out, _, syn_state = carfac_jax.syn_step(v_recep, syn, syn_state)
+    chex.assert_trees_all_close(syn_out, jnp.zeros_like(syn_out), atol=1e-6)
+    chex.assert_trees_all_close(syn_state, state.ears[0].syn, atol=1e-7)
+
+  @jax.numpy_dtype_promotion('strict')
+  def test_syn_rest_follows_weights(self):
+    """Fewer fibers and raised v_halfs lower the spont rate only there.
+
+    The rest values follow the weights, so the NAP stays at 0 in silence.
+    """
+    hypers, weights = self._design_syn_carfac()
+    syn = weights.ears[0].syn
+    healthy_spont_p = syn.spont_p
+    n_ch = hypers.ears[0].n_ch
+    half_ch = n_ch // 2
+    v_halfs = jnp.ones((n_ch, 1)) * syn.v_halfs  # Per channel.
+    weights = self._replace_syn(
+        weights,
+        n_fibers=syn.n_fibers.at[:half_ch].multiply(0.3),
+        v_halfs=v_halfs.at[:half_ch].add(syn.v_widths[0]),
+    )
+    spont_p = weights.ears[0].syn.spont_p
+    self.assertLess(
+        float(jnp.max(spont_p[:half_ch] / healthy_spont_p[:half_ch])), 0.5
+    )
+    chex.assert_trees_all_close(
+        spont_p[half_ch:], healthy_spont_p[half_ch:], rtol=1e-5
+    )
+
+    state = carfac_jax.init_carfac(hypers, weights)
+    naps, *_ = carfac_jax.run_segment(
+        jnp.zeros((2000, 1)), hypers, weights, state
+    )
+    chex.assert_trees_all_close(naps, jnp.zeros_like(naps), atol=1e-5)
+
+  @jax.numpy_dtype_promotion('strict')
+  def test_init_carfac_jit_with_changed_syn(self):
+    """Eager and JITed init agree for a changed synapse."""
+    hypers, weights = self._design_syn_carfac()
+    weights = self._changed_syn(weights)
+    state = carfac_jax.init_carfac(hypers, weights)
+    init_jit = jax.jit(carfac_jax.init_carfac, static_argnames=('hypers',))
+    chex.assert_trees_all_close(
+        init_jit(hypers=hypers, weights=weights), state, rtol=1e-6
+    )
+
+  @jax.numpy_dtype_promotion('strict')
+  def test_syn_rest_grad(self):
+    """Gradients reach v_halfs through the rest values under jit."""
+    hypers, weights = self._design_syn_carfac()
+    input_waves = 0.01 * jax.random.normal(jax.random.PRNGKey(0), (100, 1))
+
+    @jax.jit
+    def loss(v_halfs):
+      w = self._replace_syn(weights, v_halfs=v_halfs)
+      state = carfac_jax.init_carfac(hypers, w)
+      naps, *_ = carfac_jax.run_segment(input_waves, hypers, w, state)
+      return jnp.sum(naps**2)
+
+    grad = jax.grad(loss)(weights.ears[0].syn.v_halfs)
+    self.assertTrue(jnp.all(jnp.isfinite(grad)))
+    self.assertGreater(float(jnp.max(jnp.abs(grad))), 0.0)
+
+  @jax.numpy_dtype_promotion('strict')
+  def test_syn_rest_grad_large_v_halfs(self):
+    """The rest's gradient stays finite past exp overflow."""
+    _, weights = self._design_syn_carfac()
+    syn = weights.ears[0].syn
+
+    def spont_p_sum(v_halfs):
+      w = self._replace_syn(weights, v_halfs=v_halfs)
+      return jnp.sum(w.ears[0].syn.spont_p)
+
+    v_halfs = jnp.broadcast_to(100 * syn.v_widths, syn.v_halfs.shape)
+    grad = jax.grad(spont_p_sum)(v_halfs)  # exp(100) overflows float32.
+    self.assertTrue(jnp.all(jnp.isfinite(grad)))
 
 
 if __name__ == '__main__':
