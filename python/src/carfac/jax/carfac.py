@@ -1585,7 +1585,8 @@ def syn_step(
   # Make an output that resembles ihc_out, to go to agc_in
   # (collapse over classes).
   # Includes synaptopathy's presumed effect of reducing feedback via n_fibers.
-  # It's relative to the rest of the current weights, so it is 0 in quiet.
+  # spont_sub is the resting drive for the current weights at v_recep = 0,
+  # subtracted so that syn_out is 0 in quiet.
   # The weight multiplication is an inner product, reducing n_classes
   # columns to 1 column (first transpose the agc_weights row to a column).
   syn_out = (
