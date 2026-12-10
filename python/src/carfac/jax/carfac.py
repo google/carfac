@@ -429,15 +429,22 @@ class SynWeights:
   # The rest values are computed from the weights above, so they follow any
   # change to those weights.
 
+  def _rest_r(self) -> jnp.ndarray:
+    """Steady-state release rate at v_recep = 0, per channel and class."""
+    # `jax.nn.sigmoid` keeps the gradient finite where `exp(v_halfs / v_widths)`
+    # would overflow.
+    s = jax.nn.sigmoid(-self.v_halfs / self.v_widths)
+    return jnp.broadcast_to(s / (1 + self.a1 * s), self.n_fibers.shape)
+
   @property
   def spont_p(self) -> jnp.ndarray:
     """Resting firing probability per channel and fiber class."""
-    return syn_rest(self)[0]
+    return self.a2 * self._rest_r()
 
   @property
   def res_lpf_inits(self) -> jnp.ndarray:
     """Resting reservoir state per channel and fiber class."""
-    return syn_rest(self)[1]
+    return self.a1 * self._rest_r()
 
   @property
   def spont_sub(self) -> jnp.ndarray:
@@ -941,25 +948,6 @@ def design_ihc_syn(
       lpf_coeff=1 - math.exp(-1 / (syn_params.tau_lpf * fs)),
   )
   return hypers, weights
-
-
-def syn_rest(syn_weights: SynWeights) -> Tuple[jnp.ndarray, jnp.ndarray]:
-  """The synapse's rest for its current weights.
-
-  The steady state of `syn_step` in silence, where `v_recep` is 0, per channel
-  and fiber class. `jax.nn.sigmoid` keeps the gradient finite where
-  `exp(v_halfs / v_widths)` would overflow.
-
-  Args:
-    syn_weights: The synapse weights.
-
-  Returns:
-    The resting firing probability (`spont_p`) and reservoir state
-    (`res_lpf_inits`).
-  """
-  s = jax.nn.sigmoid(-syn_weights.v_halfs / syn_weights.v_widths)
-  r = jnp.broadcast_to(s / (1 + syn_weights.a1 * s), syn_weights.n_fibers.shape)
-  return syn_weights.a2 * r, syn_weights.a1 * r
 
 
 def init_syn_state(
@@ -1566,7 +1554,7 @@ def syn_step(
       syn_weights.v_widths
   )
   x = jnp.transpose(x)
-  s = 1 / (1 + jnp.exp(-x))  # Between 0 and 1; positive at rest.
+  s = jax.nn.sigmoid(x)  # Between 0 and 1; positive at rest.
   q = syn_state.reservoirs  # aka 1 - w, between 0 and 1; positive at rest.
   r = (1 - q) * s  # aka w*s, between 0 and 1, proportional to release rate.
 
