@@ -799,12 +799,7 @@ def init_car_state(car_hypers: CarHypers, car_weights: CarWeights) -> CarState:
       zb_memory=car_hypers.zr_coeffs * undamping,
       dzb_memory=jnp.zeros((n_ch,)),
       zy_memory=jnp.zeros((n_ch,)),
-      # The healthy design gain, moved by stage_g's change for `ohc_health`.
-      g_memory=car_hypers.g0_coeffs
-      + (
-          stage_g(car_weights, undamping)
-          - stage_g(car_weights, jnp.ones_like(undamping))
-      ),
+      g_memory=stage_g(car_weights, undamping),
       dg_memory=jnp.zeros((n_ch,)),
       ac_coupler=jnp.zeros((n_ch,)),
   )
@@ -938,10 +933,13 @@ def design_ihc_syn(
   return hypers, weights
 
 
-def init_syn_state(syn_weights: Optional[SynWeights]) -> Optional[SynState]:
+def init_syn_state(
+    n_ch: int, syn_weights: Optional[SynWeights]
+) -> Optional[SynState]:
   """Init the IHC synapse state at its rest values in `syn_weights`.
 
   Args:
+    n_ch: How many channels there are in the filterbank.
     syn_weights: The synapse weights, or None if there's no synapse.
 
   Returns:
@@ -949,10 +947,9 @@ def init_syn_state(syn_weights: Optional[SynWeights]) -> Optional[SynState]:
   """
   if syn_weights is None:
     return None
-  n_ch = syn_weights.n_fibers.shape[0]
   return SynState(
-      reservoirs=jnp.ones((n_ch, 1)) * syn_weights.res_lpf_inits[None, :],
-      lpf_state=jnp.ones((n_ch, 1)) * syn_weights.spont_p[None, :],
+      reservoirs=jnp.ones((n_ch, 1)) * syn_weights.res_lpf_inits,
+      lpf_state=jnp.ones((n_ch, 1)) * syn_weights.spont_p,
   )
 
 
@@ -973,22 +970,11 @@ def design_ihc(
 
   ihc_params = ear_params.ihc
 
-  ihc_style_num = 0
   if ihc_params.ihc_style == 'just_hwr':
     ihc_style_num = 0
-  elif ihc_params.ihc_style == 'one_cap':
-    ihc_style_num = 1
-  elif (
-      ihc_params.ihc_style == 'two_cap'
-      or ihc_params.ihc_style == 'two_cap_with_syn'
-  ):
-    ihc_style_num = 2
-  else:
-    raise NotImplementedError
-  ihc_hypers = IhcHypers(n_ch=n_ch, ihc_style=ihc_style_num)
-  if ihc_params.ihc_style == 'just_hwr':
     ihc_weights = IhcWeights()
   elif ihc_params.ihc_style == 'one_cap':
+    ihc_style_num = 1
     ro = 1 / ihc_detect(10)  # output resistance at a very high level
     c = ihc_params.tau_out / ro
     ri = ihc_params.tau_in / c
@@ -1009,6 +995,7 @@ def design_ihc(
       ihc_params.ihc_style == 'two_cap'
       or ihc_params.ihc_style == 'two_cap_with_syn'
   ):
+    ihc_style_num = 2
     g1_max = ihc_detect(10)  # receptor conductance at high level
 
     r1min = 1 / g1_max
@@ -1050,6 +1037,7 @@ def design_ihc(
     ihc_weights.rest_cap1 = cap1_voltage
   else:
     raise NotImplementedError
+  ihc_hypers = IhcHypers(n_ch=n_ch, ihc_style=ihc_style_num)
   return ihc_hypers, ihc_weights
 
 
@@ -1372,17 +1360,21 @@ def init_carfac(hypers: CarfacHypers, weights: CarfacWeights) -> CarfacState:
   Returns:
     The newly initialised state of CARFAC model.
   """
-  state = CarfacState()
-  for ear_hypers, ear_weights in zip(hypers.ears, weights.ears):
-    syn_state = init_syn_state(ear_weights.syn)
-    ear_state = EarState(
-        car=init_car_state(ear_hypers.car, ear_weights.car),
-        agc=init_agc_state(ear_hypers.agc),
-        ihc=init_ihc_state(ear_hypers.ihc, ear_weights.ihc),
-        syn=syn_state,  # pyrefly: ignore[bad-argument-type]
-    )
-    state.ears.append(ear_state)
-  return state
+  return CarfacState(
+      ears=[
+          EarState(
+              car=init_car_state(ear_hypers.car, ear_weights.car),
+              agc=init_agc_state(ear_hypers.agc),
+              ihc=init_ihc_state(ear_hypers.ihc, ear_weights.ihc),
+              syn=init_syn_state(
+                  ear_hypers.n_ch, ear_weights.syn
+              ),  # pyrefly: ignore[bad-argument-type]
+          )
+          for ear_hypers, ear_weights in zip(
+              hypers.ears, weights.ears, strict=True
+          )
+      ]
+  )
 
 
 def design_and_init_carfac(
