@@ -1366,9 +1366,9 @@ def init_carfac(hypers: CarfacHypers, weights: CarfacWeights) -> CarfacState:
               car=init_car_state(ear_hypers.car, ear_weights.car),
               agc=init_agc_state(ear_hypers.agc),
               ihc=init_ihc_state(ear_hypers.ihc, ear_weights.ihc),
-              syn=init_syn_state(
+              syn=init_syn_state(  # pyrefly: ignore[bad-argument-type]
                   ear_hypers.n_ch, ear_weights.syn
-              ),  # pyrefly: ignore[bad-argument-type]
+              ),
           )
           for ear_hypers, ear_weights in zip(
               hypers.ears, weights.ears, strict=True
