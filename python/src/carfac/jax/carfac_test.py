@@ -719,6 +719,59 @@ class CarfacStrictPromotionTest(parameterized.TestCase):
     self.assertEqual(naps.shape, (n_samp, n_ch, 2))
     self.assertTrue(jnp.all(jnp.isfinite(naps)))
 
+  @parameterized.parameters(
+      'just_hwr', 'one_cap', 'two_cap', 'two_cap_with_syn'
+  )
+  @jax.numpy_dtype_promotion('strict')
+  def test_init_carfac(self, ihc_style):
+    """`design_carfac` then `init_carfac` should match, also under jit."""
+    params = carfac_jax.CarfacDesignParameters.with_n_ears(2)
+    for ear_params in params.ears:
+      ear_params.ihc.ihc_style = ihc_style
+    _, expected_weights, expected_state = carfac_jax.design_and_init_carfac(
+        params
+    )
+    hypers, weights = carfac_jax.design_carfac(params)
+    chex.assert_trees_all_equal(weights, expected_weights)
+
+    state = carfac_jax.init_carfac(hypers, weights)
+    chex.assert_trees_all_equal(state, expected_state)
+
+    # With reduced OHC health, init should start the CAR at the new damping,
+    # eagerly and under jit, with zero rest ramp in silence.
+    for ear_weights, health in zip(weights.ears, (0.25, 0.75), strict=True):
+      ear_weights.car.ohc_health = health * ear_weights.car.ohc_health
+    state = carfac_jax.init_carfac(hypers, weights)
+    init_jit = jax.jit(carfac_jax.init_carfac, static_argnames=('hypers',))
+    jit_state = init_jit(hypers=hypers, weights=weights)
+    chex.assert_trees_all_close(jit_state, state, rtol=1e-6)
+    for ear_hypers, ear_weights, ear_state in zip(
+        hypers.ears, weights.ears, state.ears, strict=True
+    ):
+      undamping = ear_weights.car.ohc_health
+      chex.assert_trees_all_close(
+          ear_state.car.zb_memory, ear_hypers.car.zr_coeffs * undamping
+      )
+      chex.assert_trees_all_close(
+          ear_state.car.g_memory,
+          carfac_jax.stage_g(ear_weights.car, undamping),
+          rtol=1e-6,
+      )
+    _, _, final_state, _, _, _ = carfac_jax.run_segment(
+        jnp.zeros((32, 2)), hypers, weights, state
+    )
+    for ear_state in final_state.ears:
+      chex.assert_trees_all_close(
+          ear_state.car.dzb_memory,
+          jnp.zeros_like(ear_state.car.dzb_memory),
+          atol=1e-6,
+      )
+      chex.assert_trees_all_close(
+          ear_state.car.dg_memory,
+          jnp.zeros_like(ear_state.car.dg_memory),
+          atol=1e-6,
+      )
+
 
 if __name__ == '__main__':
   absltest.main()
