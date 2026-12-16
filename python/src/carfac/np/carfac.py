@@ -1279,7 +1279,6 @@ class CarfacCoeffs:
 @dataclasses.dataclass
 class CarfacParams:
   fs: float
-  input_scale_dbspl: float
   max_channels_per_octave: float
   car_params: CarParams
   agc_params: AgcParams
@@ -1289,6 +1288,7 @@ class CarfacParams:
   pole_freqs: float
   ears: List[CarfacCoeffs]
   n_ears: int
+  input_scale_dbspl: float = 94.0
 
 
 def design_carfac(
@@ -1400,7 +1400,6 @@ def design_carfac(
 
   cfp = CarfacParams(
       fs,
-      input_scale_dbspl,
       max_channels_per_octave,
       car_params,
       agc_params,
@@ -1410,6 +1409,7 @@ def design_carfac(
       pole_freqs,  # pyrefly: ignore[bad-argument-type]
       ears,
       n_ears,
+      input_scale_dbspl,
   )
   return cfp
 
