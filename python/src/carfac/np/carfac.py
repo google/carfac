@@ -1334,7 +1334,7 @@ def design_carfac(
       step.
     input_scale_dbspl: scale in dB SPL for input waves (default: 94 dB SPL).
       The default value expects input in pascals i.e. 94 dB SPL (for RMS=1),
-      while CARFAC's native input scale is 107 dB SPL (for RMS=1).
+      while CARFAC's internal scale is 107 dB SPL (for RMS=1).
 
   Returns:
     A Carfac filter structure (for running the calcs.)
@@ -1675,8 +1675,13 @@ def run_segment(
   if len(input_waves.shape) < 2:
     input_waves = np.reshape(input_waves, (-1, 1))
 
-  # Rescale from input_scale_dbspl to CARFAC's native 107 dB SPL at RMS 1.
-  input_waves = input_waves * 10 ** ((cfp.input_scale_dbspl - 107.0) / 20.0)
+  input_scale_dbspl = float(cfp.input_scale_dbspl)
+  if not math.isfinite(input_scale_dbspl):
+    raise ValueError(
+        f'input_scale_dbspl must be finite, got {input_scale_dbspl}.'
+    )
+  # Rescale from input_scale_dbspl to CARFAC's internal 107 dB SPL at RMS 1.
+  input_waves = input_waves * 10.0 ** ((input_scale_dbspl - 107.0) / 20.0)
 
   [n_samp, n_ears] = input_waves.shape
 

@@ -129,6 +129,9 @@ class CarfacJaxTest(parameterized.TestCase):
     hypers.input_scale_dbspl = 107.0
     h5 = hash(hypers)
     self.assertNotEqual(h4, h5)
+    self.assertNotEqual(
+        hypers, dataclasses.replace(hypers, input_scale_dbspl=94.0)
+    )
 
     hypers_copy1 = copy.deepcopy(hypers)
     hypers.ears[0].car.linear_car = not hypers.ears[0].car.linear_car
@@ -202,11 +205,11 @@ class CarfacJaxTest(parameterized.TestCase):
   )
   def test_equal_design(self, ihc_style):
     # Test: the designs are similar.
-    cfp = carfac_np.design_carfac(input_scale_dbspl=107.0, ihc_style=ihc_style)
+    cfp = carfac_np.design_carfac(ihc_style=ihc_style)
     carfac_np.carfac_init(cfp)
     cfp.ears[0].car_coeffs.linear = False
 
-    params_jax = carfac_jax.CarfacDesignParameters(input_scale_dbspl=107.0)
+    params_jax = carfac_jax.CarfacDesignParameters()
     params_jax.ears[0].ihc.ihc_style = ihc_style
     params_jax.ears[0].car.linear_car = False
     hypers_jax, weights_jax, state_jax = carfac_jax.design_and_init_carfac(
@@ -373,7 +376,7 @@ class CarfacJaxTest(parameterized.TestCase):
   def test_chunked_naps_same_as_jit(self, random_seed, ihc_style):
     """Tests whether `run_segment` produces the same results as np version."""
     # Inits JAX version
-    params_jax = carfac_jax.CarfacDesignParameters(input_scale_dbspl=107.0)
+    params_jax = carfac_jax.CarfacDesignParameters()
     params_jax.ears[0].ihc.ihc_style = ihc_style
     params_jax.ears[0].car.linear_car = False
     hypers_jax, weights_jax, state_jax = carfac_jax.design_and_init_carfac(
@@ -854,7 +857,12 @@ class CarfacStrictPromotionTest(parameterized.TestCase):
     )
     self.assertEqual(hypers_94.input_scale_dbspl, 94.0)
     self.assertEqual(hypers_107.input_scale_dbspl, 107.0)
-    self.assertNotEqual(hypers_94, hypers_107)
+    self.assertEqual(
+        carfac_jax.CarfacDesignParameters.with_n_ears(
+            2, input_scale_dbspl=0.0
+        ).input_scale_dbspl,
+        0.0,
+    )
 
     input_waves = 0.05 * jax.random.normal(
         jax.random.PRNGKey(0), (512, n_ears or 1)
@@ -873,6 +881,11 @@ class CarfacStrictPromotionTest(parameterized.TestCase):
         input_waves, hypers_107, weights_107, state_107
     )
     self.assertFalse(jnp.allclose(out_94.naps, out_unscaled_107.naps))
+
+    for bad_scale in (float('nan'), float('inf')):
+      bad_hypers = dataclasses.replace(hypers_94, input_scale_dbspl=bad_scale)
+      with self.assertRaises(ValueError):
+        carfac_jax.run_segment(input_waves, bad_hypers, weights_94, state_94)
 
 
 if __name__ == '__main__':

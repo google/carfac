@@ -1125,6 +1125,13 @@ class CarfacTest(parameterized.TestCase):
     naps_unscaled_107, *_ = carfac.run_segment(cfp_unscaled_107, input_waves)
     self.assertFalse(np.allclose(naps_94, naps_unscaled_107))
 
+    for bad_scale in (float('nan'), float('inf')):
+      bad_cfp = carfac.carfac_init(
+          carfac.design_carfac(n_ears=2, input_scale_dbspl=bad_scale)
+      )
+      with self.assertRaises(ValueError):
+        carfac.run_segment(bad_cfp, input_waves)
+
 
 if __name__ == '__main__':
   absltest.main()

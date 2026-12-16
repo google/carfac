@@ -610,7 +610,7 @@ class CarfacDesignParameters:
   ears: List[EarDesignParameters] = dataclasses.field(
       default_factory=lambda: [EarDesignParameters()]
   )
-  # dB SPL at RMS 1: 94 for input in pascals, 107 for CARFAC's native scale.
+  # dB SPL at RMS 1: 94 for input in pascals, 107 for CARFAC's internal scale.
   input_scale_dbspl: float = 94.0
 
   @classmethod
@@ -1983,7 +1983,9 @@ def run_sample(
     hypers: the coefficients of the CARFAC model.
     weights: the trainable weights of the CARFAC model.
     state: the *current* state of the CARFAC model.
-    input_wave: the audio sample as an (n_ears,) array.
+    input_wave: the audio sample as an (n_ears,) array. Ignores
+      `hypers.input_scale_dbspl` and expects CARFAC's internal scaling (107 dB
+      SPL at RMS 1), matching `car_step`.
 
   Returns:
     updated_state: the *updated* state of the CARFAC model.
@@ -2147,8 +2149,13 @@ def run_segment(
   if len(input_waves.shape) < 2:
     input_waves = jnp.reshape(input_waves, (-1, 1))
 
-  # Rescale from input_scale_dbspl to CARFAC's native 107 dB SPL at RMS 1.
-  input_waves = input_waves * 10 ** ((hypers.input_scale_dbspl - 107.0) / 20.0)
+  input_scale_dbspl = float(hypers.input_scale_dbspl)
+  if not math.isfinite(input_scale_dbspl):
+    raise ValueError(
+        f'input_scale_dbspl must be finite, got {input_scale_dbspl}.'
+    )
+  # Rescale from input_scale_dbspl to CARFAC's internal 107 dB SPL at RMS 1.
+  input_waves = input_waves * 10.0 ** ((input_scale_dbspl - 107.0) / 20.0)
 
   # A 2022 addition to make open-loop running behave:
   if open_loop:
