@@ -1,3 +1,5 @@
+"""Tests for Numpy carfac."""
+
 import math
 from typing import List, Tuple
 
@@ -165,7 +167,7 @@ class CarfacTest(parameterized.TestCase):
     carfac.design_fir_coeffs(5, 1, 1, 1)
 
   def test_car_freq_response(self):
-    cfp = carfac.design_carfac()
+    cfp = carfac.design_carfac(input_scale_dbspl=carfac.INTERNAL_SCALE_DBSPL)
     carfac.carfac_init(cfp)
 
     # Show impulse response for just the CAR Filter bank.
@@ -496,7 +498,7 @@ class CarfacTest(parameterized.TestCase):
   def test_agc_steady_state(self):
     # Test: Steady state response
     # Analagous to figure 19.7
-    cfp = carfac.design_carfac()
+    cfp = carfac.design_carfac(input_scale_dbspl=carfac.INTERNAL_SCALE_DBSPL)
     cf = carfac.carfac_init(cfp)
 
     test_channel = 40
@@ -557,7 +559,9 @@ class CarfacTest(parameterized.TestCase):
 
   def test_stage_g_calculation(self):
     fs = 22050.0
-    cfp = carfac.design_carfac(fs=fs)
+    cfp = carfac.design_carfac(
+        fs=fs, input_scale_dbspl=carfac.INTERNAL_SCALE_DBSPL
+    )
     # Set to true to save a large number of figures.
     do_plots = False
     # arange goes to just above 1 to ensure 1.0 is tested.
@@ -598,7 +602,11 @@ class CarfacTest(parameterized.TestCase):
     impulse = np.zeros(t.shape)
     impulse[0] = 1e-4
 
-    cfp = carfac.design_carfac(fs=fs, ihc_style=ihc_style)
+    cfp = carfac.design_carfac(
+        fs=fs,
+        input_scale_dbspl=carfac.INTERNAL_SCALE_DBSPL,
+        ihc_style=ihc_style,
+    )
     cfp = carfac.carfac_init(cfp)
 
     _, cfp, bm_initial, _, _ = carfac.run_segment(
@@ -815,7 +823,9 @@ class CarfacTest(parameterized.TestCase):
     impulse = np.zeros(t.shape)
     impulse[0] = 1e-4
 
-    cfp = carfac.design_carfac(fs=fs)
+    cfp = carfac.design_carfac(
+        fs=fs, input_scale_dbspl=carfac.INTERNAL_SCALE_DBSPL
+    )
     cfp = carfac.carfac_init(cfp)
     # Run the linear case with small impulse.
     _, cfp, bm_initial, _, _ = carfac.run_segment(
@@ -845,7 +855,9 @@ class CarfacTest(parameterized.TestCase):
     self.assertLess(max_max_rel_error, 4e-4)  # More tolerance than Matlab. Why?
 
     # Run the nonlinear case with a small impulse so not too nonlinear.
-    cfp = carfac.design_carfac(fs=fs)
+    cfp = carfac.design_carfac(
+        fs=fs, input_scale_dbspl=carfac.INTERNAL_SCALE_DBSPL
+    )
     cfp = carfac.carfac_init(cfp)
     cfp.ears[0].car_coeffs.use_delay_buffer = False
     _, cfp, bm_initial, _, _ = carfac.run_segment(cfp, impulse)
@@ -872,7 +884,9 @@ class CarfacTest(parameterized.TestCase):
     t = np.arange(0, 1, 1 / fs)  # A second of noise.
     amplitude = 1e-4  # -80 dBFS, around 20 or 30 dB SPL
     noise = amplitude * np.random.randn(len(t))
-    cfp = carfac.design_carfac(fs=fs)
+    cfp = carfac.design_carfac(
+        fs=fs, input_scale_dbspl=carfac.INTERNAL_SCALE_DBSPL
+    )
     cfp = carfac.carfac_init(cfp)
     # Run the healthy case with low-level noise.
     _, cfp, bm_baseline, _, _ = carfac.run_segment(cfp, noise)
@@ -945,7 +959,12 @@ class CarfacTest(parameterized.TestCase):
     two_chan_noise = np.zeros((len(t), 2))
     two_chan_noise[:, 0] = noise
     two_chan_noise[:, 1] = noise
-    cfp = carfac.design_carfac(fs=fs, n_ears=2, ihc_style='one_cap')
+    cfp = carfac.design_carfac(
+        fs=fs,
+        input_scale_dbspl=carfac.INTERNAL_SCALE_DBSPL,
+        n_ears=2,
+        ihc_style='one_cap',
+    )
     cfp = carfac.carfac_init(cfp)
     naps, _, _, _, _ = carfac.run_segment(cfp, two_chan_noise)
     max_abs_diff = np.amax(np.abs(naps[:, :, 0] - naps[:, :, 1]))
@@ -982,9 +1001,19 @@ class CarfacTest(parameterized.TestCase):
     two_chan_noise = np.zeros((len(t), 2))
     two_chan_noise[:, 0] = c_major_chord
     # Leave the audio in channel 1 as silence.
-    cfp = carfac.design_carfac(fs=fs, n_ears=2, ihc_style='one_cap')
+    cfp = carfac.design_carfac(
+        fs=fs,
+        input_scale_dbspl=carfac.INTERNAL_SCALE_DBSPL,
+        n_ears=2,
+        ihc_style='one_cap',
+    )
     cfp = carfac.carfac_init(cfp)
-    mono_cfp = carfac.design_carfac(fs=fs, n_ears=1, ihc_style='one_cap')
+    mono_cfp = carfac.design_carfac(
+        fs=fs,
+        input_scale_dbspl=carfac.INTERNAL_SCALE_DBSPL,
+        n_ears=1,
+        ihc_style='one_cap',
+    )
     mono_cfp = carfac.carfac_init(mono_cfp)
 
     _, _, bm_binaural, _, _ = carfac.run_segment(cfp, two_chan_noise)
@@ -1091,6 +1120,43 @@ class CarfacTest(parameterized.TestCase):
     params.high_f_factor = high_f_factor
     cfp = carfac.design_carfac(car_params=params)
     self.assertEqual(cfp.ears[0].car_coeffs.n_ch, expected_n_ch)
+
+  def test_input_scale_dbspl(self):
+    """Default pascal scale matches internal scale with scaled input."""
+    cfp_pa = carfac.carfac_init(carfac.design_carfac(n_ears=2))
+    cfp_int = carfac.carfac_init(
+        carfac.design_carfac(
+            n_ears=2, input_scale_dbspl=carfac.INTERNAL_SCALE_DBSPL
+        )
+    )
+    self.assertEqual(cfp_pa.input_scale_dbspl, carfac.PASCAL_SCALE_DBSPL)
+    self.assertEqual(cfp_int.input_scale_dbspl, carfac.INTERNAL_SCALE_DBSPL)
+
+    rng = np.random.default_rng(0)
+    input_waves = 0.05 * rng.standard_normal((512, 2))
+    scale = 10.0 ** (
+        (carfac.PASCAL_SCALE_DBSPL - carfac.INTERNAL_SCALE_DBSPL) / 20.0
+    )
+    naps_pa, _, bm_pa, _, _ = carfac.run_segment(cfp_pa, input_waves)
+    naps_int, _, bm_int, _, _ = carfac.run_segment(cfp_int, input_waves * scale)
+    np.testing.assert_allclose(naps_pa, naps_int, atol=1e-6)
+    np.testing.assert_allclose(bm_pa, bm_int, atol=1e-6)
+
+    cfp_unscaled_int = carfac.carfac_init(
+        carfac.design_carfac(
+            n_ears=2, input_scale_dbspl=carfac.INTERNAL_SCALE_DBSPL
+        )
+    )
+    naps_unscaled_int, *_ = carfac.run_segment(cfp_unscaled_int, input_waves)
+    self.assertFalse(np.allclose(naps_pa, naps_unscaled_int))
+
+    for bad_scale in (float('nan'), float('inf')):
+      bad_cfp = carfac.carfac_init(
+          carfac.design_carfac(n_ears=2, input_scale_dbspl=bad_scale)
+      )
+      with self.assertRaises(ValueError):
+        carfac.run_segment(bad_cfp, input_waves)
+
 
 if __name__ == '__main__':
   absltest.main()

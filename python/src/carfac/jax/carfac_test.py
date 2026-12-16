@@ -1,3 +1,5 @@
+"""Tests for JAX carfac."""
+
 import collections
 import copy
 import dataclasses
@@ -124,6 +126,15 @@ class CarfacJaxTest(parameterized.TestCase):
     hypers.ears[0].ihc.ihc_style = 2
     h4 = hash(hypers)
     self.assertNotEqual(h3, h4)
+    hypers.input_scale_dbspl = carfac_jax.INTERNAL_SCALE_DBSPL
+    h5 = hash(hypers)
+    self.assertNotEqual(h4, h5)
+    self.assertNotEqual(
+        hypers,
+        dataclasses.replace(
+            hypers, input_scale_dbspl=carfac_jax.PASCAL_SCALE_DBSPL
+        ),
+    )
 
     hypers_copy1 = copy.deepcopy(hypers)
     hypers.ears[0].car.linear_car = not hypers.ears[0].car.linear_car
@@ -421,7 +432,9 @@ class CarfacJaxTest(parameterized.TestCase):
   ):
     """Tests whether `run_segment` produces the same results as np version."""
     # Inits JAX version
-    params_jax = carfac_jax.CarfacDesignParameters.with_n_ears(n_ears)
+    params_jax = carfac_jax.CarfacDesignParameters.with_n_ears(
+        n_ears, input_scale_dbspl=carfac_jax.INTERNAL_SCALE_DBSPL
+    )
     for ear in range(n_ears):
       params_jax.ears[ear].ihc.ihc_style = ihc_style
       params_jax.ears[ear].car.linear_car = False
@@ -431,7 +444,10 @@ class CarfacJaxTest(parameterized.TestCase):
     )
     # Inits numpy version
     cfp = carfac_np.design_carfac(
-        ihc_style=ihc_style, n_ears=n_ears, use_delay_buffer=delay_buffer
+        input_scale_dbspl=carfac_np.INTERNAL_SCALE_DBSPL,
+        ihc_style=ihc_style,
+        n_ears=n_ears,
+        use_delay_buffer=delay_buffer,
     )
 
     carfac_np.carfac_init(cfp)
@@ -823,6 +839,62 @@ class CarfacStrictPromotionTest(parameterized.TestCase):
     # exp(100) overflows float32; jax.nn.sigmoid keeps gradients finite.
     large_grad = jax.grad(loss)(100 * syn.v_widths)
     self.assertTrue(jnp.all(jnp.isfinite(large_grad)))
+
+  @parameterized.named_parameters(('one_ear', None), ('two_ears', 2))
+  @jax.numpy_dtype_promotion('strict')
+  def test_input_scale_dbspl(self, n_ears):
+    """Default pascal scale matches internal scale with scaled input."""
+    if n_ears is None:
+      params_pa = carfac_jax.CarfacDesignParameters()
+      params_int = carfac_jax.CarfacDesignParameters(
+          input_scale_dbspl=carfac_jax.INTERNAL_SCALE_DBSPL
+      )
+    else:
+      params_pa = carfac_jax.CarfacDesignParameters.with_n_ears(n_ears)
+      params_int = carfac_jax.CarfacDesignParameters.with_n_ears(
+          n_ears, input_scale_dbspl=carfac_jax.INTERNAL_SCALE_DBSPL
+      )
+    hypers_pa, weights_pa, state_pa = carfac_jax.design_and_init_carfac(
+        params_pa
+    )
+    hypers_int, weights_int, state_int = carfac_jax.design_and_init_carfac(
+        params_int
+    )
+    self.assertEqual(hypers_pa.input_scale_dbspl, carfac_jax.PASCAL_SCALE_DBSPL)
+    self.assertEqual(
+        hypers_int.input_scale_dbspl, carfac_jax.INTERNAL_SCALE_DBSPL
+    )
+    self.assertEqual(
+        carfac_jax.CarfacDesignParameters.with_n_ears(
+            2, input_scale_dbspl=0.0
+        ).input_scale_dbspl,
+        0.0,
+    )
+
+    input_waves = 0.05 * jax.random.normal(
+        jax.random.PRNGKey(0), (512, n_ears or 1)
+    )
+    scale = 10.0 ** (
+        (carfac_jax.PASCAL_SCALE_DBSPL - carfac_jax.INTERNAL_SCALE_DBSPL) / 20.0
+    )
+    out_pa = carfac_jax.run_segment_jit(
+        input_waves, hypers_pa, weights_pa, state_pa
+    )
+    out_int = carfac_jax.run_segment_jit(
+        input_waves * scale, hypers_int, weights_int, state_int
+    )
+    chex.assert_trees_all_close(out_pa.naps, out_int.naps, atol=1e-6)
+    chex.assert_trees_all_close(out_pa.bm, out_int.bm, atol=1e-6)
+
+    out_unscaled_int = carfac_jax.run_segment_jit(
+        input_waves, hypers_int, weights_int, state_int
+    )
+    self.assertFalse(jnp.allclose(out_pa.naps, out_unscaled_int.naps))
+
+    for bad_scale in (float('nan'), float('inf')):
+      bad_hypers = dataclasses.replace(hypers_pa, input_scale_dbspl=bad_scale)
+      with self.assertRaises(ValueError):
+        carfac_jax.run_segment(input_waves, bad_hypers, weights_pa, state_pa)
 
 
 if __name__ == '__main__':
