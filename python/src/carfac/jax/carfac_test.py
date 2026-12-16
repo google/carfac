@@ -1,6 +1,5 @@
 import collections
 import copy
-import dataclasses
 import numbers
 
 from absl import logging
@@ -702,14 +701,23 @@ class CarfacStrictPromotionTest(parameterized.TestCase):
 
     # With reduced OHC health (and changed synapse weights when enabled), init
     # should start at the new rest eagerly and under jit, with zero rest ramp.
-    for ear_weights, health in zip(weights.ears, (0.25, 0.75), strict=True):
-      ear_weights.car.ohc_health = health * ear_weights.car.ohc_health
+    for i, health in zip(range(len(weights.ears)), (0.25, 0.75), strict=True):
+      ear_weights = weights.ears[i]
+      syn_updates = None
       if ear_weights.syn is not None:
         syn = ear_weights.syn
-        syn.n_fibers = syn.n_fibers * jnp.array([0.5, 0.8, 1.0])
-        syn.v_halfs = syn.v_halfs + jnp.linspace(
-            0.0, 0.05, syn.v_halfs.shape[1]
-        )
+        syn_updates = {
+            'n_fibers': syn.n_fibers * jnp.array([0.5, 0.8, 1.0]),
+            'v_halfs': (
+                syn.v_halfs + jnp.linspace(0.0, 0.05, syn.v_halfs.shape[1])
+            ),
+        }
+      weights = carfac_jax.with_modified_weights(
+          weights,
+          ear=i,
+          car={'ohc_health': health * ear_weights.car.ohc_health},
+          syn=syn_updates,
+      )
     state = carfac_jax.init_carfac(hypers, weights)
     init_jit = jax.jit(carfac_jax.init_carfac, static_argnames=('hypers',))
     jit_state = init_jit(hypers=hypers, weights=weights)
@@ -748,13 +756,6 @@ class CarfacStrictPromotionTest(parameterized.TestCase):
           atol=1e-6,
       )
 
-  def _replace_syn(self, weights, **fields):
-    """Returns weights with ear 0's synapse fields replaced."""
-    ear = dataclasses.replace(
-        weights.ears[0], syn=dataclasses.replace(weights.ears[0].syn, **fields)
-    )
-    return dataclasses.replace(weights, ears=[ear] + weights.ears[1:])
-
   @jax.numpy_dtype_promotion('strict')
   def test_syn_rest_follows_weights(self):
     """Fewer fibers and raised v_halfs lower the spont rate only there.
@@ -778,10 +779,13 @@ class CarfacStrictPromotionTest(parameterized.TestCase):
     n_ch = hypers.ears[0].n_ch
     half_ch = n_ch // 2
     v_halfs = jnp.ones((n_ch, 1)) * syn.v_halfs  # Per channel.
-    weights = self._replace_syn(
+    weights = carfac_jax.with_modified_weights(
         weights,
-        n_fibers=syn.n_fibers.at[:half_ch].multiply(0.3),
-        v_halfs=v_halfs.at[:half_ch].add(syn.v_widths[0]),
+        ear=0,
+        syn={
+            'n_fibers': syn.n_fibers.at[:half_ch].multiply(0.3),
+            'v_halfs': v_halfs.at[:half_ch].add(syn.v_widths[0]),
+        },
     )
     spont_p = weights.ears[0].syn.spont_p
     self.assertLess(
@@ -810,7 +814,9 @@ class CarfacStrictPromotionTest(parameterized.TestCase):
 
     @jax.jit
     def loss(v_halfs):
-      w = self._replace_syn(weights, v_halfs=v_halfs)
+      w = carfac_jax.with_modified_weights(
+          weights, ear=0, syn={'v_halfs': v_halfs}
+      )
       state = carfac_jax.init_carfac(hypers, w)
       naps, *_ = carfac_jax.run_segment(input_waves, hypers, w, state)
       return jnp.sum(naps**2)
@@ -823,6 +829,125 @@ class CarfacStrictPromotionTest(parameterized.TestCase):
     # exp(100) overflows float32; jax.nn.sigmoid keeps gradients finite.
     large_grad = jax.grad(loss)(100 * syn.v_widths)
     self.assertTrue(jnp.all(jnp.isfinite(large_grad)))
+
+  @jax.numpy_dtype_promotion('strict')
+  def test_with_modified_weights_does_not_mutate(self):
+    """`with_modified_weights` returns a copy and leaves the input untouched."""
+    params = carfac_jax.CarfacDesignParameters()
+    params.ears[0].ihc.ihc_style = 'two_cap_with_syn'
+    _, weights = carfac_jax.design_carfac(params)
+    original = copy.deepcopy(weights)
+    new_n_fibers = weights.ears[0].syn.n_fibers * 0.5
+
+    modified = carfac_jax.with_modified_weights(
+        weights, car={'ohc_health': 0.5}, syn={'n_fibers': new_n_fibers}
+    )
+
+    chex.assert_trees_all_equal(weights, original)
+    chex.assert_trees_all_close(
+        modified.ears[0].car.ohc_health,
+        jnp.full_like(weights.ears[0].car.ohc_health, 0.5),
+    )
+    chex.assert_trees_all_equal(modified.ears[0].syn.n_fibers, new_n_fibers)
+
+  @jax.numpy_dtype_promotion('strict')
+  def test_with_modified_weights_ear(self):
+    """Specifying `ear=1` modifies only ear 1 and keeps ear 0 as-is."""
+    params = carfac_jax.CarfacDesignParameters.with_n_ears(2)
+    _, weights = carfac_jax.design_carfac(params)
+
+    modified = carfac_jax.with_modified_weights(
+        weights, ear=1, car={'ohc_health': 0.5}
+    )
+
+    self.assertIs(modified.ears[0], weights.ears[0])
+    chex.assert_trees_all_close(
+        modified.ears[1].car.ohc_health,
+        jnp.full_like(weights.ears[1].car.ohc_health, 0.5),
+    )
+
+  @jax.numpy_dtype_promotion('strict')
+  def test_with_modified_weights_broadcast_and_dtype(self):
+    """Scalars broadcast to the old shape and keep float32; 2D shapes stay."""
+    params = carfac_jax.CarfacDesignParameters()
+    params.ears[0].ihc.ihc_style = 'two_cap_with_syn'
+    hypers, weights = carfac_jax.design_carfac(params)
+    n_ch = hypers.ears[0].n_ch
+    per_ch_v_halfs = jnp.ones((n_ch, 1)) * weights.ears[0].syn.v_halfs + 0.01
+
+    modified = carfac_jax.with_modified_weights(
+        weights, car={'ohc_health': 0.5}, syn={'v_halfs': per_ch_v_halfs}
+    )
+
+    self.assertEqual(modified.ears[0].car.ohc_health.shape, (n_ch,))
+    self.assertEqual(modified.ears[0].car.ohc_health.dtype, jnp.float32)
+    self.assertEqual(modified.ears[0].syn.v_halfs.shape, (n_ch, 3))
+    self.assertEqual(modified.ears[0].syn.v_halfs.dtype, jnp.float32)
+
+  @jax.numpy_dtype_promotion('strict')
+  def test_with_modified_weights_errors(self):
+    """Invalid field names, properties, stages, shapes, and ears raise."""
+    params = carfac_jax.CarfacDesignParameters()
+    params.ears[0].ihc.ihc_style = 'two_cap_with_syn'
+    _, syn_weights = carfac_jax.design_carfac(params)
+
+    with self.assertRaisesRegex(ValueError, r'car\.ohc_helth'):
+      carfac_jax.with_modified_weights(syn_weights, car={'ohc_helth': 0.5})
+    with self.assertRaisesRegex(ValueError, r'syn\.spont_p.*computed'):
+      carfac_jax.with_modified_weights(syn_weights, syn={'spont_p': 0.1})
+    with self.assertRaisesRegex(ValueError, r'car\.n_fibers'):
+      carfac_jax.with_modified_weights(
+          syn_weights, car={'n_fibers': syn_weights.ears[0].syn.n_fibers}
+      )
+    with self.assertRaisesRegex(ValueError, r'car\.ohc_health.*shape'):
+      carfac_jax.with_modified_weights(
+          syn_weights, car={'ohc_health': jnp.ones(3)}
+      )
+    with self.assertRaisesRegex(ValueError, r'ear=1.*out of range'):
+      carfac_jax.with_modified_weights(
+          syn_weights, ear=1, car={'ohc_health': 0.5}
+      )
+    with self.assertRaisesRegex(ValueError, r'ear=-1.*out of range'):
+      carfac_jax.with_modified_weights(
+          syn_weights, ear=-1, car={'ohc_health': 0.5}
+      )
+
+    two_cap_params = carfac_jax.CarfacDesignParameters()
+    _, two_cap_weights = carfac_jax.design_carfac(two_cap_params)
+    with self.assertRaisesRegex(ValueError, r'no synapse'):
+      carfac_jax.with_modified_weights(
+          two_cap_weights, syn={'n_fibers': syn_weights.ears[0].syn.n_fibers}
+      )
+
+  @jax.numpy_dtype_promotion('strict')
+  def test_with_modified_weights_init_rest(self):
+    """Modified CAR and synapse weights init at the new rest with 0 NAP."""
+    params = carfac_jax.CarfacDesignParameters()
+    params.ears[0].ihc.ihc_style = 'two_cap_with_syn'
+    hypers, weights = carfac_jax.design_carfac(params)
+    syn = weights.ears[0].syn
+    weights = carfac_jax.with_modified_weights(
+        weights,
+        ear=0,
+        car={'ohc_health': 0.5},
+        syn={
+            'n_fibers': syn.n_fibers * jnp.array([0.5, 0.8, 1.0]),
+            'v_halfs': syn.v_halfs + syn.v_widths,
+        },
+    )
+
+    state = carfac_jax.init_carfac(hypers, weights)
+    chex.assert_trees_all_close(
+        state.ears[0].syn.lpf_state, weights.ears[0].syn.spont_p
+    )
+    chex.assert_trees_all_close(
+        state.ears[0].syn.reservoirs, weights.ears[0].syn.res_lpf_inits
+    )
+
+    naps, *_ = carfac_jax.run_segment(
+        jnp.zeros((2000, 1)), hypers, weights, state
+    )
+    chex.assert_trees_all_close(naps, jnp.zeros_like(naps), atol=1e-5)
 
 
 if __name__ == '__main__':
