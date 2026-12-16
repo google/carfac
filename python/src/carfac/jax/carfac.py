@@ -423,11 +423,33 @@ class SynWeights:
   a1: float | jnp.ndarray  # Feedback gain
   a2: float | jnp.ndarray  # Output gain
   agc_weights: jnp.ndarray  # For making a nap out to agc in.
-  spont_p: jnp.ndarray  # Used only to init the output LPF
-  spont_sub: jnp.ndarray
-  res_lpf_inits: jnp.ndarray
   res_coeff: float | jnp.ndarray
   lpf_coeff: float | jnp.ndarray
+
+  # The rest values are computed from the weights above, so they follow any
+  # change to those weights.
+
+  def _rest_r(self) -> jnp.ndarray:
+    """Steady-state release rate at v_recep = 0, per channel and class."""
+    # `jax.nn.sigmoid` keeps the gradient finite where `exp(v_halfs / v_widths)`
+    # would overflow.
+    s = jax.nn.sigmoid(-self.v_halfs / self.v_widths)
+    return jnp.broadcast_to(s / (1 + self.a1 * s), self.n_fibers.shape)
+
+  @property
+  def spont_p(self) -> jnp.ndarray:
+    """Resting firing probability per channel and fiber class."""
+    return self.a2 * self._rest_r()
+
+  @property
+  def res_lpf_inits(self) -> jnp.ndarray:
+    """Resting reservoir state per channel and fiber class."""
+    return self.a1 * self._rest_r()
+
+  @property
+  def spont_sub(self) -> jnp.ndarray:
+    """Resting output per channel, subtracted so `syn_out` is 0 at rest."""
+    return (self.n_fibers * self.spont_p) @ self.agc_weights
 
 
 @jax.tree_util.register_dataclass
@@ -913,10 +935,8 @@ def design_ihc_syn(
   s0 = r0 / w0
   # Solve for (negative) sigmoid midpoint offset that gets s0 right.
   offsets = jnp.log((1 - s0) / s0)
-  spont_p = a2 * w0 * s0  # should match p0; check it; yes it does
   agc_weights = fs * syn_params.agc_weights
   n_fibers = jnp.ones((n_ch, 1)) * syn_params.healthy_n_fibers[None, :]
-  spont_sub = (n_fibers * spont_p) @ jnp.transpose(agc_weights)
   weights = SynWeights(
       n_fibers=n_fibers,
       v_widths=v_widths,
@@ -924,9 +944,6 @@ def design_ihc_syn(
       a1=a1,
       a2=a2,
       agc_weights=agc_weights,
-      spont_p=spont_p,
-      spont_sub=spont_sub,
-      res_lpf_inits=q0,
       res_coeff=1 - math.exp(-1 / (syn_params.reservoir_tau * fs)),
       lpf_coeff=1 - math.exp(-1 / (syn_params.tau_lpf * fs)),
   )
@@ -936,7 +953,7 @@ def design_ihc_syn(
 def init_syn_state(
     n_ch: int, syn_weights: Optional[SynWeights]
 ) -> Optional[SynState]:
-  """Init the IHC synapse state at its rest values in `syn_weights`.
+  """Init the IHC synapse state at the rest of its current weights.
 
   Args:
     n_ch: How many channels there are in the filterbank.
@@ -1537,7 +1554,7 @@ def syn_step(
       syn_weights.v_widths
   )
   x = jnp.transpose(x)
-  s = 1 / (1 + jnp.exp(-x))  # Between 0 and 1; positive at rest.
+  s = jax.nn.sigmoid(x)  # Between 0 and 1; positive at rest.
   q = syn_state.reservoirs  # aka 1 - w, between 0 and 1; positive at rest.
   r = (1 - q) * s  # aka w*s, between 0 and 1, proportional to release rate.
 
@@ -1556,9 +1573,8 @@ def syn_step(
   # Make an output that resembles ihc_out, to go to agc_in
   # (collapse over classes).
   # Includes synaptopathy's presumed effect of reducing feedback via n_fibers.
-  # But it's relative to the healthy nominal spont, so could potentially go
-  # a bit negative in quiet is there was loss of high-spont or medium-spont
-  # units.
+  # spont_sub is the resting drive for the current weights at v_recep = 0,
+  # subtracted so that syn_out is 0 in quiet.
   # The weight multiplication is an inner product, reducing n_classes
   # columns to 1 column (first transpose the agc_weights row to a column).
   syn_out = (
