@@ -1,6 +1,5 @@
 import collections
 import copy
-import dataclasses
 import numbers
 
 from absl import logging
@@ -702,14 +701,23 @@ class CarfacStrictPromotionTest(parameterized.TestCase):
 
     # With reduced OHC health (and changed synapse weights when enabled), init
     # should start at the new rest eagerly and under jit, with zero rest ramp.
-    for ear_weights, health in zip(weights.ears, (0.25, 0.75), strict=True):
-      ear_weights.car.ohc_health = health * ear_weights.car.ohc_health
+    for i, health in enumerate((0.25, 0.75)):
+      ear_weights = weights.ears[i]
+      syn_updates = None
       if ear_weights.syn is not None:
         syn = ear_weights.syn
-        syn.n_fibers = syn.n_fibers * jnp.array([0.5, 0.8, 1.0])
-        syn.v_halfs = syn.v_halfs + jnp.linspace(
-            0.0, 0.05, syn.v_halfs.shape[1]
-        )
+        syn_updates = {
+            'n_fibers': syn.n_fibers * jnp.array([0.5, 0.8, 1.0]),
+            'v_halfs': (
+                syn.v_halfs + jnp.linspace(0.0, 0.05, syn.v_halfs.shape[1])
+            ),
+        }
+      weights = carfac_jax.with_modified_weights(
+          weights,
+          ear=i,
+          car={'ohc_health': health * ear_weights.car.ohc_health},
+          syn=syn_updates,
+      )
     state = carfac_jax.init_carfac(hypers, weights)
     init_jit = jax.jit(carfac_jax.init_carfac, static_argnames=('hypers',))
     jit_state = init_jit(hypers=hypers, weights=weights)
@@ -748,13 +756,6 @@ class CarfacStrictPromotionTest(parameterized.TestCase):
           atol=1e-6,
       )
 
-  def _replace_syn(self, weights, **fields):
-    """Returns weights with ear 0's synapse fields replaced."""
-    ear = dataclasses.replace(
-        weights.ears[0], syn=dataclasses.replace(weights.ears[0].syn, **fields)
-    )
-    return dataclasses.replace(weights, ears=[ear] + weights.ears[1:])
-
   @jax.numpy_dtype_promotion('strict')
   def test_syn_rest_follows_weights(self):
     """Fewer fibers and raised v_halfs lower the spont rate only there.
@@ -778,10 +779,13 @@ class CarfacStrictPromotionTest(parameterized.TestCase):
     n_ch = hypers.ears[0].n_ch
     half_ch = n_ch // 2
     v_halfs = jnp.ones((n_ch, 1)) * syn.v_halfs  # Per channel.
-    weights = self._replace_syn(
+    weights = carfac_jax.with_modified_weights(
         weights,
-        n_fibers=syn.n_fibers.at[:half_ch].multiply(0.3),
-        v_halfs=v_halfs.at[:half_ch].add(syn.v_widths[0]),
+        ear=0,
+        syn={
+            'n_fibers': syn.n_fibers.at[:half_ch].multiply(0.3),
+            'v_halfs': v_halfs.at[:half_ch].add(syn.v_widths[0]),
+        },
     )
     spont_p = weights.ears[0].syn.spont_p
     self.assertLess(
@@ -810,7 +814,9 @@ class CarfacStrictPromotionTest(parameterized.TestCase):
 
     @jax.jit
     def loss(v_halfs):
-      w = self._replace_syn(weights, v_halfs=v_halfs)
+      w = carfac_jax.with_modified_weights(
+          weights, ear=0, syn={'v_halfs': v_halfs}
+      )
       state = carfac_jax.init_carfac(hypers, w)
       naps, *_ = carfac_jax.run_segment(input_waves, hypers, w, state)
       return jnp.sum(naps**2)
