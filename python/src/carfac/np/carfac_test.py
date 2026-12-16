@@ -1102,5 +1102,29 @@ class CarfacTest(parameterized.TestCase):
     cfp = carfac.design_carfac(car_params=params)
     self.assertEqual(cfp.ears[0].car_coeffs.n_ch, expected_n_ch)
 
+  def test_input_scale_dbspl(self):
+    """Default input_scale_dbspl=94 matches 107 with input scaled by -13 dB."""
+    cfp_94 = carfac.carfac_init(carfac.design_carfac(n_ears=2))
+    cfp_107 = carfac.carfac_init(
+        carfac.design_carfac(n_ears=2, input_scale_dbspl=107.0)
+    )
+    self.assertEqual(cfp_94.input_scale_dbspl, 94.0)
+    self.assertEqual(cfp_107.input_scale_dbspl, 107.0)
+
+    rng = np.random.default_rng(0)
+    input_waves = 0.05 * rng.standard_normal((512, 2))
+    scale = 10.0 ** ((94.0 - 107.0) / 20.0)
+    naps_94, _, bm_94, _, _ = carfac.run_segment(cfp_94, input_waves)
+    naps_107, _, bm_107, _, _ = carfac.run_segment(cfp_107, input_waves * scale)
+    np.testing.assert_allclose(naps_94, naps_107, atol=1e-6)
+    np.testing.assert_allclose(bm_94, bm_107, atol=1e-6)
+
+    cfp_unscaled_107 = carfac.carfac_init(
+        carfac.design_carfac(n_ears=2, input_scale_dbspl=107.0)
+    )
+    naps_unscaled_107, *_ = carfac.run_segment(cfp_unscaled_107, input_waves)
+    self.assertFalse(np.allclose(naps_94, naps_unscaled_107))
+
+
 if __name__ == '__main__':
   absltest.main()
