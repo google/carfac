@@ -13,7 +13,16 @@ import dataclasses
 import functools
 import math
 import numbers
-from typing import ClassVar, List, NamedTuple, Optional, Tuple
+from typing import (
+    Any,
+    ClassVar,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Tuple,
+    TypeVar,
+)
 
 import jax
 import jax.numpy as jnp
@@ -1392,6 +1401,116 @@ def init_carfac(hypers: CarfacHypers, weights: CarfacWeights) -> CarfacState:
           )
       ]
   )
+
+
+_T = TypeVar('_T')
+
+
+def _like(old: Any, new: Any, *, stage: str, field: str) -> jax.Array:
+  """Validates shape and casts `new` to `old`'s dtype (and shape if scalar)."""
+  old_shape = jnp.shape(old)
+  new_shape = jnp.shape(new)
+  try:
+    jnp.broadcast_shapes(new_shape, old_shape)
+  except ValueError as err:
+    raise ValueError(
+        f'{stage}.{field}: shape {new_shape} does not broadcast with'
+        f' {old_shape}.'
+    ) from err
+  old_arr = jnp.asarray(old)
+  value = jnp.asarray(new, dtype=old_arr.dtype)
+  if value.ndim == 0 and old_arr.ndim > 0:
+    value = jnp.broadcast_to(value, old_arr.shape)
+  return value
+
+
+def _replace_stage_weights(
+    stage_weights: _T, updates: Mapping[str, Any], stage: str
+) -> _T:
+  """Returns a copy of a stage weights dataclass with validated `updates`."""
+  valid_fields = {f.name for f in dataclasses.fields(stage_weights)}
+  converted = {}
+  for name, value in updates.items():
+    if name not in valid_fields:
+      valid = ', '.join(sorted(valid_fields))
+      if isinstance(getattr(type(stage_weights), name, None), property):
+        raise ValueError(
+            f'{stage}.{name} is computed from the weights and cannot be set;'
+            f' valid fields are: {valid}.'
+        )
+      raise ValueError(
+          f'Unknown field {stage}.{name}; valid fields are: {valid}.'
+      )
+    old = getattr(stage_weights, name)
+    converted[name] = _like(old, value, stage=stage, field=name)
+  return dataclasses.replace(stage_weights, **converted)
+
+
+def with_modified_weights(
+    weights: CarfacWeights,
+    *,
+    ear: Optional[int] = None,
+    car: Optional[Mapping[str, Any]] = None,
+    syn: Optional[Mapping[str, Any]] = None,
+) -> CarfacWeights:
+  """Returns a copy of `weights` with the given CAR or synapse fields replaced.
+
+  Intended to be called between `design_carfac` and `init_carfac` so that
+  `init_carfac` computes the rest state for the new weights without mutating
+  the original `CarfacWeights`. All values are absolute replacements (not
+  multipliers). Pure and traceable, so safe inside `jax.jit` and `jax.grad`.
+
+  `ihc` and `agc` weights are not yet supported: IHC rest values
+  (`rest_output`, `rest_cap*`) are still stored rather than computed from the
+  weights, and `agc` is a list of per-stage weights.
+
+  Example::
+
+    hypers, weights = carfac_jax.design_carfac(params)
+    weights = carfac_jax.with_modified_weights(
+        weights, ear=0, car={'ohc_health': 0.5}
+    )
+    state = carfac_jax.init_carfac(hypers, weights)
+
+  Args:
+    weights: The `CarfacWeights` to copy and update. Left unchanged.
+    ear: Index of the ear to modify, or `None` to modify every ear.
+    car: Optional mapping of `CarWeights` field name to replacement value.
+    syn: Optional mapping of `SynWeights` field name to replacement value.
+
+  Returns:
+    A new `CarfacWeights` with the requested replacements applied.
+
+  Raises:
+    ValueError: If `ear` is out of range, `syn` is given for an ear without a
+      synapse, a field name is unknown (or is a computed property), or a new
+      value's shape does not broadcast with the existing field's shape.
+  """
+  n_ears = len(weights.ears)
+  if ear is not None and not 0 <= ear < n_ears:
+    raise ValueError(f'ear={ear} is out of range for {n_ears} ear(s).')
+
+  new_ears = []
+  for i, ear_weights in enumerate(weights.ears):
+    if ear is not None and i != ear:
+      new_ears.append(ear_weights)
+      continue
+    new_car = (
+        _replace_stage_weights(ear_weights.car, car, 'car')
+        if car
+        else ear_weights.car
+    )
+    if syn:
+      if ear_weights.syn is None:
+        raise ValueError(
+            f'Cannot modify syn weights for ear {i}: ear has no synapse'
+            " (ihc_style is not 'two_cap_with_syn')."
+        )
+      new_syn = _replace_stage_weights(ear_weights.syn, syn, 'syn')
+    else:
+      new_syn = ear_weights.syn
+    new_ears.append(dataclasses.replace(ear_weights, car=new_car, syn=new_syn))
+  return dataclasses.replace(weights, ears=new_ears)
 
 
 def design_and_init_carfac(
