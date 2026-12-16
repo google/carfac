@@ -701,7 +701,7 @@ class CarfacStrictPromotionTest(parameterized.TestCase):
 
     # With reduced OHC health (and changed synapse weights when enabled), init
     # should start at the new rest eagerly and under jit, with zero rest ramp.
-    for i, health in enumerate((0.25, 0.75)):
+    for i, health in zip(range(len(weights.ears)), (0.25, 0.75), strict=True):
       ear_weights = weights.ears[i]
       syn_updates = None
       if ear_weights.syn is not None:

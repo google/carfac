@@ -1458,7 +1458,11 @@ def with_modified_weights(
   Intended to be called between `design_carfac` and `init_carfac` so that
   `init_carfac` computes the rest state for the new weights without mutating
   the original `CarfacWeights`. All values are absolute replacements (not
-  multipliers). Pure and traceable, so safe inside `jax.jit` and `jax.grad`.
+  multipliers). Replacement values are cast to the existing field's dtype;
+  scalars broadcast to the existing shape, while non-scalar arrays keep their
+  given shape as long as it broadcasts with the existing shape (e.g. replacing
+  `(1, n_classes)` `v_halfs` with `(n_ch, n_classes)`). Pure and traceable, so
+  safe inside `jax.jit` and `jax.grad`.
 
   `ihc` and `agc` weights are not yet supported: IHC rest values
   (`rest_output`, `rest_cap*`) are still stored rather than computed from the
