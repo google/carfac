@@ -19,6 +19,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+# CARFAC's internal input scale (v1-v3): RMS 1 is 107 dB SPL.
+INTERNAL_SCALE_DBSPL = 107.0
+
+# 1 Pa RMS re 20 uPa (~93.98 dB SPL), for input in pascals.
+PASCAL_SCALE_DBSPL = 20.0 * math.log10(1.0 / 20e-6)
+
 # This file contains all the implementation of CARFAC-JAX and includes the
 # following sections.
 # 1. Data structure definitions.
@@ -610,8 +616,9 @@ class CarfacDesignParameters:
   ears: List[EarDesignParameters] = dataclasses.field(
       default_factory=lambda: [EarDesignParameters()]
   )
-  # dB SPL at RMS 1: 94 for input in pascals, 107 for CARFAC's internal scale.
-  input_scale_dbspl: float = 94.0
+  # dB SPL at RMS 1: `PASCAL_SCALE_DBSPL` (~93.98) for input in pascals, or
+  # `INTERNAL_SCALE_DBSPL` (107) for CARFAC's internal scale.
+  input_scale_dbspl: float = PASCAL_SCALE_DBSPL
 
   @classmethod
   def with_n_ears(
@@ -625,8 +632,8 @@ class CarfacDesignParameters:
     Args:
       n_ears: Number of ears to design for.
       fs: Samples per second.
-      input_scale_dbspl: Scale in dB SPL for input waves (default: 94), see
-        the `input_scale_dbspl` field.
+      input_scale_dbspl: Scale in dB SPL for input waves (default:
+        `PASCAL_SCALE_DBSPL`), see the `input_scale_dbspl` field.
     """
     fs = fs or cls.fs
     if input_scale_dbspl is None:
@@ -646,7 +653,7 @@ class CarfacHypers:
 
   ears: List[EarHypers] = dataclasses.field(default_factory=list)
   # dB SPL at RMS 1 for all ears' input; see `CarfacDesignParameters`.
-  input_scale_dbspl: float = 94.0
+  input_scale_dbspl: float = PASCAL_SCALE_DBSPL
 
   def _eq_key(self):
     return (tuple(self.ears), self.input_scale_dbspl)
@@ -1984,8 +1991,8 @@ def run_sample(
     weights: the trainable weights of the CARFAC model.
     state: the *current* state of the CARFAC model.
     input_wave: the audio sample as an (n_ears,) array. Ignores
-      `hypers.input_scale_dbspl` and expects CARFAC's internal scaling (107 dB
-      SPL at RMS 1), matching `car_step`.
+      `hypers.input_scale_dbspl` and expects CARFAC's internal scaling
+      (`INTERNAL_SCALE_DBSPL`, 107 dB SPL at RMS 1), matching `car_step`.
 
   Returns:
     updated_state: the *updated* state of the CARFAC model.
@@ -2122,7 +2129,7 @@ def run_segment(
   CARFAC is designed for; a resampling may be needed before calling this.
 
   input_waves are considered as being in pascals with the default
-  input_scale_dbspl, i.e. their level is 94 dB SPL when their RMS equals 1.
+  `input_scale_dbspl` (`PASCAL_SCALE_DBSPL`, ~93.98 dB SPL at RMS 1).
 
   The function works as an outer iteration on time, updating all the
   filters and AGC states concurrently, so that the different channels can
@@ -2154,8 +2161,10 @@ def run_segment(
     raise ValueError(
         f'input_scale_dbspl must be finite, got {input_scale_dbspl}.'
     )
-  # Rescale from input_scale_dbspl to CARFAC's internal 107 dB SPL at RMS 1.
-  input_waves = input_waves * 10.0 ** ((input_scale_dbspl - 107.0) / 20.0)
+  # Rescale from input_scale_dbspl to CARFAC's internal scale at RMS 1.
+  input_waves = input_waves * 10.0 ** (
+      (input_scale_dbspl - INTERNAL_SCALE_DBSPL) / 20.0
+  )
 
   # A 2022 addition to make open-loop running behave:
   if open_loop:

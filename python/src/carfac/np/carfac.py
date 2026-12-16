@@ -30,6 +30,12 @@ from typing import ClassVar, List, Optional, Tuple, Union
 
 import numpy as np
 
+# CARFAC's internal input scale (v1-v3): RMS 1 is 107 dB SPL.
+INTERNAL_SCALE_DBSPL = 107.0
+
+# 1 Pa RMS re 20 uPa (~93.98 dB SPL), for input in pascals.
+PASCAL_SCALE_DBSPL = 20.0 * math.log10(1.0 / 20e-6)
+
 # Note in general, a functional block (i.e. IHC or AGC) has parameters.  After
 # a design phase they become coefficients that describe how to do the
 # calculation quickly on audio.  And each block has some state.  In other words:
@@ -1288,7 +1294,7 @@ class CarfacParams:
   pole_freqs: float
   ears: List[CarfacCoeffs]
   n_ears: int
-  input_scale_dbspl: float = 94.0
+  input_scale_dbspl: float = PASCAL_SCALE_DBSPL
 
 
 def design_carfac(
@@ -1302,7 +1308,7 @@ def design_carfac(
     syn_params: Optional[IhcSynParams] = None,
     ihc_style: str = 'two_cap',
     use_delay_buffer: bool = False,
-    input_scale_dbspl: float = 94.0,
+    input_scale_dbspl: float = PASCAL_SCALE_DBSPL,
 ) -> CarfacParams:
   """This function designs the CARFAC filterbank.
 
@@ -1332,9 +1338,9 @@ def design_carfac(
       'just_hwr' for the simpler HWR model.
     use_delay_buffer: Whether to use the delay buffer implementation in the CAR
       step.
-    input_scale_dbspl: scale in dB SPL for input waves (default: 94 dB SPL).
-      The default value expects input in pascals i.e. 94 dB SPL (for RMS=1),
-      while CARFAC's internal scale is 107 dB SPL (for RMS=1).
+    input_scale_dbspl: scale in dB SPL for input waves (default:
+      `PASCAL_SCALE_DBSPL`, ~93.98 dB SPL for 1 Pa RMS). Set to
+      `INTERNAL_SCALE_DBSPL` (107 dB SPL at RMS 1) for CARFAC's internal scale.
 
   Returns:
     A Carfac filter structure (for running the calcs.)
@@ -1649,7 +1655,7 @@ def run_segment(
   CARFAC is designed for; a resampling may be needed before calling this.
 
   input_waves are considered as being in pascals with the default
-  input_scale_dbspl, i.e. their level is 94 dB SPL when their RMS equals 1.
+  `input_scale_dbspl` (`PASCAL_SCALE_DBSPL`, ~93.98 dB SPL at RMS 1).
 
   The function works as an outer iteration on time, updating all the
   filters and AGC states concurrently, so that the different channels can
@@ -1680,8 +1686,10 @@ def run_segment(
     raise ValueError(
         f'input_scale_dbspl must be finite, got {input_scale_dbspl}.'
     )
-  # Rescale from input_scale_dbspl to CARFAC's internal 107 dB SPL at RMS 1.
-  input_waves = input_waves * 10.0 ** ((input_scale_dbspl - 107.0) / 20.0)
+  # Rescale from input_scale_dbspl to CARFAC's internal scale at RMS 1.
+  input_waves = input_waves * 10.0 ** (
+      (input_scale_dbspl - INTERNAL_SCALE_DBSPL) / 20.0
+  )
 
   [n_samp, n_ears] = input_waves.shape
 
