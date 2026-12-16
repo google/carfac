@@ -104,7 +104,6 @@ class CarfacJaxTest(parameterized.TestCase):
     hypers = carfac_jax.CarfacHypers()
     hypers.ears = [
         carfac_jax.EarHypers(
-            input_scale_dbspl=94.0,  # The default, for input in pascals.
             n_ch=0,
             pole_freqs=jnp.array([]),
             max_channels_per_octave=0.0,
@@ -127,6 +126,9 @@ class CarfacJaxTest(parameterized.TestCase):
     hypers.ears[0].ihc.ihc_style = 2
     h4 = hash(hypers)
     self.assertNotEqual(h3, h4)
+    hypers.input_scale_dbspl = 107.0
+    h5 = hash(hypers)
+    self.assertNotEqual(h4, h5)
 
     hypers_copy1 = copy.deepcopy(hypers)
     hypers.ears[0].car.linear_car = not hypers.ears[0].car.linear_car
@@ -831,6 +833,46 @@ class CarfacStrictPromotionTest(parameterized.TestCase):
     # exp(100) overflows float32; jax.nn.sigmoid keeps gradients finite.
     large_grad = jax.grad(loss)(100 * syn.v_widths)
     self.assertTrue(jnp.all(jnp.isfinite(large_grad)))
+
+  @parameterized.named_parameters(('one_ear', None), ('two_ears', 2))
+  @jax.numpy_dtype_promotion('strict')
+  def test_input_scale_dbspl(self, n_ears):
+    """Default input_scale_dbspl=94 matches 107 with input scaled by -13 dB."""
+    if n_ears is None:
+      params_94 = carfac_jax.CarfacDesignParameters()
+      params_107 = carfac_jax.CarfacDesignParameters(input_scale_dbspl=107.0)
+    else:
+      params_94 = carfac_jax.CarfacDesignParameters.with_n_ears(n_ears)
+      params_107 = carfac_jax.CarfacDesignParameters.with_n_ears(
+          n_ears, input_scale_dbspl=107.0
+      )
+    hypers_94, weights_94, state_94 = carfac_jax.design_and_init_carfac(
+        params_94
+    )
+    hypers_107, weights_107, state_107 = carfac_jax.design_and_init_carfac(
+        params_107
+    )
+    self.assertEqual(hypers_94.input_scale_dbspl, 94.0)
+    self.assertEqual(hypers_107.input_scale_dbspl, 107.0)
+    self.assertNotEqual(hypers_94, hypers_107)
+
+    input_waves = 0.05 * jax.random.normal(
+        jax.random.PRNGKey(0), (512, n_ears or 1)
+    )
+    scale = 10.0 ** ((94.0 - 107.0) / 20.0)
+    out_94 = carfac_jax.run_segment_jit(
+        input_waves, hypers_94, weights_94, state_94
+    )
+    out_107 = carfac_jax.run_segment_jit(
+        input_waves * scale, hypers_107, weights_107, state_107
+    )
+    chex.assert_trees_all_close(out_94.naps, out_107.naps, atol=1e-6)
+    chex.assert_trees_all_close(out_94.bm, out_107.bm, atol=1e-6)
+
+    out_unscaled_107 = carfac_jax.run_segment_jit(
+        input_waves, hypers_107, weights_107, state_107
+    )
+    self.assertFalse(jnp.allclose(out_94.naps, out_unscaled_107.naps))
 
 
 if __name__ == '__main__':

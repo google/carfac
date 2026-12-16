@@ -545,7 +545,6 @@ class EarDesignParameters:
 class EarHypers:
   """Hyperparameters (tagged as static in `jax.jit`) of 1 ear."""
 
-  input_scale_dbspl: float
   n_ch: int
   pole_freqs: jnp.ndarray
   max_channels_per_octave: float
@@ -561,7 +560,6 @@ class EarHypers:
     # assigned to a different array with exactly the same value. We think such
     # case should be very rare in usage.
     return (
-        self.input_scale_dbspl,
         self.n_ch,
         id(self.pole_freqs),
         self.max_channels_per_octave,
@@ -647,9 +645,11 @@ class CarfacHypers:
   """All the static variables (tagged as `static` in jax.jit)."""
 
   ears: List[EarHypers] = dataclasses.field(default_factory=list)
+  # dB SPL at RMS 1 for all ears' input; see `CarfacDesignParameters`.
+  input_scale_dbspl: float = 94.0
 
   def _eq_key(self):
-    return tuple(self.ears)
+    return (tuple(self.ears), self.input_scale_dbspl)
 
   # Needed by `static_argnums` of `jax.jit`.
   def __hash__(self):
@@ -1314,7 +1314,7 @@ def design_carfac(
   Returns:
     Newly created hypers and trainable weights of CARFAC model.
   """
-  hypers = CarfacHypers()
+  hypers = CarfacHypers(input_scale_dbspl=params.input_scale_dbspl)
   weights = CarfacWeights()
 
   for ear, ear_params in enumerate(params.ears):
@@ -1357,7 +1357,6 @@ def design_carfac(
     syn_hypers, syn_weights = design_ihc_syn(ear, params, n_ch)
 
     ear_hypers = EarHypers(
-        input_scale_dbspl=params.input_scale_dbspl,
         n_ch=n_ch,
         pole_freqs=pole_freqs,
         max_channels_per_octave=max_channels_per_octave,
@@ -2149,9 +2148,7 @@ def run_segment(
     input_waves = jnp.reshape(input_waves, (-1, 1))
 
   # Rescale from input_scale_dbspl to CARFAC's native 107 dB SPL at RMS 1.
-  input_waves = input_waves * 10 ** (
-      (hypers.ears[0].input_scale_dbspl - 107.0) / 20.0
-  )
+  input_waves = input_waves * 10 ** ((hypers.input_scale_dbspl - 107.0) / 20.0)
 
   # A 2022 addition to make open-loop running behave:
   if open_loop:
