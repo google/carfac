@@ -88,6 +88,19 @@ new_weights = jax.tree.map(lambda x,y: x-0.1*y, weights_jax, grad_jax)
 There is also a helper function `carfac_jax.run_segment_jit` which is the JITted
 version of `carfac_jax.run_segment`.
 
+To modify weights (e.g. to reduce `ohc_health` for ear 0) without mutating
+`CarfacWeights` in place, split design and init and call
+`with_modified_weights` in between so `init_carfac` computes the rest state for
+the new weights:
+
+```python
+hypers, weights = carfac_jax.design_carfac(params_jax)
+weights = carfac_jax.with_modified_weights(
+    weights, ear=0, car={'ohc_health': 0.5}
+)
+state = carfac_jax.init_carfac(hypers, weights)
+```
+
 ## Relation with the numpy version
 
 Compared with the numpy version, necessary differences have been made,
