@@ -30,6 +30,12 @@ from typing import ClassVar, List, Optional, Tuple, Union
 
 import numpy as np
 
+# CARFAC's internal input scale (v1-v3): RMS 1 is 107 dB SPL.
+INTERNAL_SCALE_DBSPL = 107.0
+
+# 1 Pa RMS re 20 uPa (~93.98 dB SPL), for input in pascals.
+PASCAL_SCALE_DBSPL = 20.0 * math.log10(1.0 / 20e-6)
+
 # Note in general, a functional block (i.e. IHC or AGC) has parameters.  After
 # a design phase they become coefficients that describe how to do the
 # calculation quickly on audio.  And each block has some state.  In other words:
@@ -1288,6 +1294,7 @@ class CarfacParams:
   pole_freqs: float
   ears: List[CarfacCoeffs]
   n_ears: int
+  input_scale_dbspl: float = PASCAL_SCALE_DBSPL
 
 
 def design_carfac(
@@ -1301,6 +1308,7 @@ def design_carfac(
     syn_params: Optional[IhcSynParams] = None,
     ihc_style: str = 'two_cap',
     use_delay_buffer: bool = False,
+    input_scale_dbspl: float = PASCAL_SCALE_DBSPL,
 ) -> CarfacParams:
   """This function designs the CARFAC filterbank.
 
@@ -1330,6 +1338,9 @@ def design_carfac(
       'just_hwr' for the simpler HWR model.
     use_delay_buffer: Whether to use the delay buffer implementation in the CAR
       step.
+    input_scale_dbspl: scale in dB SPL for input waves (default:
+      `PASCAL_SCALE_DBSPL`, ~93.98 dB SPL for 1 Pa RMS). Set to
+      `INTERNAL_SCALE_DBSPL` (107 dB SPL at RMS 1) for CARFAC's internal scale.
 
   Returns:
     A Carfac filter structure (for running the calcs.)
@@ -1404,6 +1415,7 @@ def design_carfac(
       pole_freqs,  # pyrefly: ignore[bad-argument-type]
       ears,
       n_ears,
+      input_scale_dbspl,
   )
   return cfp
 
@@ -1642,6 +1654,9 @@ def run_segment(
   the input_waves are assumed to be sampled at the same rate as the
   CARFAC is designed for; a resampling may be needed before calling this.
 
+  input_waves are considered as being in pascals with the default
+  `input_scale_dbspl` (`PASCAL_SCALE_DBSPL`, ~93.98 dB SPL at RMS 1).
+
   The function works as an outer iteration on time, updating all the
   filters and AGC states concurrently, so that the different channels can
   interact easily.  The inner loops are over filterbank channels, and
@@ -1649,7 +1664,7 @@ def run_segment(
 
   Args:
     cfp: a structure that descirbes everything we know about this CARFAC.
-    input_waves: the audio input
+    input_waves: the audio input in pascals with default input_scale_dbspl.
     open_loop: whether to run CARFAC without the feedback.
     linear_car (new over Matlab): use CAR filters without OHC effects.
 
@@ -1665,6 +1680,17 @@ def run_segment(
 
   if len(input_waves.shape) < 2:
     input_waves = np.reshape(input_waves, (-1, 1))
+
+  input_scale_dbspl = float(cfp.input_scale_dbspl)
+  if not math.isfinite(input_scale_dbspl):
+    raise ValueError(
+        f'input_scale_dbspl must be finite, got {input_scale_dbspl}.'
+    )
+  # Rescale from input_scale_dbspl to CARFAC's internal scale at RMS 1.
+  input_waves = input_waves * 10.0 ** (
+      (input_scale_dbspl - INTERNAL_SCALE_DBSPL) / 20.0
+  )
+
   [n_samp, n_ears] = input_waves.shape
 
   if n_ears != cfp.n_ears:
