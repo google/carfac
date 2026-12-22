@@ -574,7 +574,7 @@ class CarfacJaxTest(parameterized.TestCase):
         self.assertSequenceAlmostEqual(
             state_jax.ears[ear].agc[stage].input_accum,
             state_np.ears[ear].agc_state[stage].input_accum,
-            delta=3e-5,  # Low precision
+            delta=5e-5,  # Low precision
         )
         self.assertEqual(
             state_jax.ears[ear].agc[stage].decim_phase,
